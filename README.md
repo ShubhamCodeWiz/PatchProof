@@ -15,7 +15,7 @@ Use Python 3.12+, uv, and Git. From the project root:
 ```sh
 uv sync --locked
 uv run python main.py
-uv run python -m unittest discover -s tests -v
+uv run pytest -v
 ```
 
 The read-tool tests run locally without an API key. To try either agent, set `GROQ_API_KEY` in your environment or local `.env`, then run `uv run python spec_agent.py` or `uv run python executor_agent.py`. To see which tests detect a disabled safeguard, run `uv run python scripts/verify_security_tests.py`.

@@ -76,11 +76,11 @@ A **least-privilege token** is a credential granting only the access a task need
 From the project directory, use `uv`, the project’s Python package manager. The first command runs the tests against temporary local clones. The second runs the same tests against temporary copies with one deliberate change at a time. This is called mutation testing: a failing test shows that it noticed that particular change.
 
 ```sh
-uv run --locked python -m unittest discover -s tests -v
+uv run --locked pytest -v
 uv run --locked python scripts/verify_security_tests.py
 ```
 
-The recorded Linux run passed 39 tests and skipped the Windows junction test. The verifier detected 22 of 25 changes. Disabling resolved containment alone left traversal and link checks in place. Removing the explicit directory check still produced the expected error later. Linux could not exercise junction rejection. These results identify which checks the suite distinguishes independently. The pipe test runs each tool in a separate process with a five-second timeout so a blocked read fails the test suite promptly.
+On Linux, the original unittest suite passed 39 tests and skipped the Windows junction test. Pytest reports parametrized cases separately. The migrated suite passed 96 cases with the same skip. The verifier detected 22 of 25 changes. Disabling resolved containment alone left traversal and link checks in place. Removing the explicit directory check still produced the expected error later. Linux could not exercise junction rejection. These results identify which checks the suite distinguishes independently. The pipe test runs each tool in a separate process with a five-second timeout so a blocked read fails the test suite promptly.
 
 ## V2 checklist
 

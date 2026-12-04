@@ -6,11 +6,11 @@ distinguished each faulty copy from the passing baseline.
 
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -50,17 +50,20 @@ MUTATIONS = [
 
 def run_suite(folder):
     result = subprocess.run(
-        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v"],
+        [sys.executable, "-B", "-m", "pytest", "-q", "--junitxml=results.xml", "tests"],
         cwd=folder, text=True, capture_output=True, timeout=120,
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
     )
-    report = result.stderr
-    count = re.search(r"^Ran (\d+) tests? in ", report, re.MULTILINE)
-    failures = set(re.findall(r"^(?:FAIL|ERROR): (test_\w+) \(test_tools\.RepositoryToolTests\.",
-                              report, re.MULTILINE))
-    if not count or (result.returncode and not failures):
+    report = result.stdout + result.stderr
+    if result.returncode not in (0, 1):
         raise RuntimeError(report)
-    return int(count[1]), sorted(failures), report
+    cases = ET.parse(folder / "results.xml").findall(".//testcase")
+    failures = [case.attrib["name"] for case in cases if case.find("failure") is not None]
+    if not cases or any(case.find("error") is not None for case in cases):
+        raise RuntimeError(report)
+    if bool(result.returncode) != bool(failures):
+        raise RuntimeError(report)
+    return len(cases), sorted(failures), report
 
 
 def main():
