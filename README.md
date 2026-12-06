@@ -6,7 +6,7 @@ PatchProof is a Python prototype for turning a GitHub issue into a reviewed pull
 
 - `main.py` fetches an issue by number or lists open issues from `ShubhamCodeWiz/blog_fastapi`.
 - `spec_agent.py` and `executor_agent.py` are independent Groq-backed prototypes. Each takes one prompt and prints its response.
-- `tools.py` provides three standalone functions for a local checkout. `list_files` lists eligible paths, `read_file` reads UTF-8 text, and `search_code` finds matching lines. They share repository-boundary, ignore-file, and sensitive-filename checks.
+- `tools.py` provides three standalone functions for a local checkout. `list_files` lists eligible paths, `read_file` reads UTF-8 text, and `search_code` finds matching lines. They share repository-boundary, ignore-file, and sensitive-filename checks. Configurable resource budgets and worker deadlines bound each call; results include completeness and skipped-file metadata.
 
 ## Run locally
 
@@ -23,7 +23,7 @@ The read-tool tests run locally without an API key. To try either agent, set `GR
 ## Planned work
 
 1. Clone the target repository and create a working branch.
-2. Add file, search, and output limits. Surface skipped-file warnings and connect the read tools to the Spec Agent.
+2. Connect the bounded read tools to the Spec Agent, with roots and limits controlled by trusted application code.
 3. Connect issue intake, spec approval, and task-by-task edits. Verify changes in Docker, retry failed checks, and open a pull request for human review.
 
 See the [read-tool design and limitations](docs/03-repository-read-tools.md) and the [project architecture and longer-term roadmap](docs/02-patchproof-architecture-and-adrs.md).

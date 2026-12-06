@@ -1,14 +1,14 @@
 # Reading a local repository with PatchProof
 
-PatchProof’s Spec Agent is the part of the project that turns a requested change into an engineering specification. It needs to find relevant files before it can explain a change. A **checkout** is a local directory containing the project’s files, such as `/work/shop`. The **root** is the directory chosen as the boundary for one call. In version 1 (V1), a Python caller chooses that directory and calls three standalone functions in `tools.py`. The agent has no connection to them yet.
+PatchProof’s Spec Agent is the part of the project that turns a requested change into an engineering specification. It needs to find relevant files before it can explain a change. A **checkout** is a local directory containing the project’s files, such as `/work/shop`. The **root** is the directory chosen as the boundary for one call. A trusted Python caller chooses that directory and calls three standalone functions in `tools.py`. Each call runs in a short-lived Python worker process with configurable resource budgets. The agent has no connection to them yet.
 
 Suppose `src/cart.py` has the line `    return total` on line 12. A caller can narrow its search in three steps:
 
 | Call | Result in this example |
 |---|---|
-| `list_files("/work/shop", pattern="*.py")` | A sorted list of eligible Python paths, including `src/cart.py`. |
-| `search_code("return total", "/work/shop")` | One result is `{"path": "src/cart.py", "line_number": 12, "text": "    return total"}`. |
-| `read_file("src/cart.py", "/work/shop")` | The full text of that file, including its original line endings. |
+| `list_files("/work/shop", pattern="*.py")` | `data` contains sorted eligible Python paths, including `src/cart.py`. |
+| `search_code("return total", "/work/shop")` | `data` contains matching-line records such as `{"path": "src/cart.py", "line_number": 12, "text": "    return total"}`. |
+| `read_file("src/cart.py", "/work/shop")` | `data` contains the complete file text, including original line endings, or the call raises an error. |
 
 All three use the same eligibility checks. Guessing a hidden file’s name gives a caller no more access than finding its name through listing. The functions read local files. They do not run project code, edit files, contact a service, or require credentials.
 
@@ -46,26 +46,70 @@ A **glob** is a filename pattern with wildcards, such as `*.key` for names endin
 | `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa` | Documentation and other eligible files alongside them. | Key material can let its holder authenticate as someone else. The broad patterns also hide some public certificates. |
 | `*.tfstate` | Other eligible infrastructure files. | A saved infrastructure state can contain deployed credentials or private settings. |
 
-**Content scanning** means inspecting the bytes inside a file for signs of a secret, such as finding a password in `README.md`. V1 checks names only. A real password pasted into a permitted template or source file is readable and searchable. The three template exceptions use exact spelling. For example, `.ENV.EXAMPLE` still matches the blocked pattern.
+**Content scanning** means inspecting the bytes inside a file for signs of a secret, such as finding a password in `README.md`. The tools check names only. A real password pasted into a permitted template or source file is readable and searchable. The three template exceptions use exact spelling. For example, `.ENV.EXAMPLE` still matches the blocked pattern.
 
-A `.gitignore` file describes names a project wants tools to skip, such as `*.log`. A **.gitignore negation** is a rule beginning with `!` that makes a previously ignored path eligible again, such as `!keep.log` after `*.log`. **pathspec** is the Python library that interprets these patterns, for example deciding whether `*.log` matches `src/debug.log`. V1 uses its `GitIgnoreSpec` matcher to handle Git-style patterns without implementing their syntax from scratch.
+A `.gitignore` file describes names a project wants tools to skip, such as `*.log`. A **.gitignore negation** is a rule beginning with `!` that makes a previously ignored path eligible again, such as `!keep.log` after `*.log`. **pathspec** is the Python library that interprets these patterns, for example deciding whether `*.log` matches `src/debug.log`. The tools use its `GitIgnoreSpec` matcher to handle Git-style patterns without implementing their syntax from scratch.
 
 Each visited directory contributes its own ordinary, single-link, in-root `.gitignore`. The tool checks its filesystem type and location before reading its rules. This prevents a linked ignore file from importing rules from outside the checkout. Each pattern is relative to the directory containing it. For example, `/local.txt` in `src/.gitignore` applies to `src/local.txt` and leaves `src/deep/local.txt` alone. The deepest directory with a matching rule decides. The matcher handles rule order within each file. Only these local ignore files contribute rules. Git’s global settings, private exclude file, and list of tracked files are never consulted.
 
-**Pruning** means skipping a directory and every file beneath it, such as stopping at `build/` before examining `build/keep.txt`. A negation inside an ignored directory has no effect because the walk never enters it. A negation in a visible directory can restore an ordinary ignored file. It cannot restore a built-in exclusion. Even with `!.env` in the root ignore file, `list_files(pattern=".env")` returns an empty list. This prevents repository rules and caller filters from becoming routes around the credential policy.
+**Pruning** means skipping a directory and every file beneath it, such as stopping at `build/` before examining `build/keep.txt`. A negation inside an ignored directory has no effect because the walk never enters it. A negation in a visible directory can restore an ordinary ignored file. It cannot restore a built-in exclusion. Even with `!.env` in the root ignore file, `list_files(pattern=".env")["data"]` returns an empty list. This prevents repository rules and caller filters from becoming routes around the credential policy.
 
 Ignore rules also affect what a reader can conclude. A repository author can hide ordinary source from all three tools. An empty search therefore answers only “did any eligible, decodable file match?” The pattern filter on listing narrows that view further. It grants no access.
 
-## What each caller receives
+## Results and resource budgets
 
-- **List.** Only files appear. Paths are relative to the root and use forward slashes on every platform. Sorting gives repeatable output. The optional glob is case-sensitive and runs against the entire eligible path after selection. Here `*` can match a slash, so `*.py` also finds `src/cart.py`. Listing does not decode the listed files.
-- **Read.** The walk examines the requested path’s ancestors and skips unrelated branches. A blocked entry or ancestor raises `PermissionError`. A missing eligible path raises `FileNotFoundError`. Asking for a directory raises `IsADirectoryError`. Continuing through a file raises `NotADirectoryError`. Invalid path syntax such as `../shop/file` raises `ValueError`. UTF-8 is the text encoding used to turn stored bytes into characters such as `é`. Decoding is strict. Catch `UnicodeDecodeError` before its broader parent `ValueError` if the caller handles bad text and bad paths differently.
-- **Search.** By default a query is case-sensitive literal text. For example, `A.B` includes an actual dot and `--pre=x` is ordinary text. A **regular expression** is a text pattern, such as `^def ` for a line starting with a Python function definition. With `regex=True`, Python compiles the expression once before traversal. An empty query or invalid expression raises `ValueError`, even in an empty checkout. These choices avoid interpreting ordinary punctuation as instructions and catch invalid input before spending time on files.
-- **Matches and skipped files.** Search reads one line at a time. It returns one record per matching line, even if the line contains two hits. Line numbers start at one. Line endings are removed and other whitespace is preserved. Results sort by path and then line number. No matches yields `[]`. Matches from a file are held until it finishes decoding. One invalid byte discards all its hits. Search logs one warning with the relative path and continues. The message omits file contents. Other filesystem errors can end the call. There is no extension check or separate binary-file detector.
+Every successful call returns a JSON-compatible dictionary:
+
+```python
+{
+    "data": [],  # list: paths; search: matching-line records; read: complete text
+    "complete": True,
+    "stop_reason": None,
+    "skipped": {"oversized": 0, "invalid_utf8": 0},
+}
+```
+
+Search and listing can return partial results. Always inspect `complete`: an empty incomplete search is not proof that no eligible file matches. `stop_reason` is `deadline`, `entry_limit`, `scan_limit`, `result_limit`, `output_limit`, or `ignore_file_limit` when a budget stops the operation. Search can finish traversal with `stop_reason=None` but `complete=False` when files were skipped. Counts describe only work already processed by the parent, not unseen files.
+
+| `ToolLimits` field | Default | Applies to |
+|---|---:|---|
+| `max_file_bytes` | 1 MiB | Every content read, including ignore files |
+| `max_matches` | 100 | Matching lines returned by search |
+| `max_paths` | 1,000 | Paths returned by listing |
+| `max_output_bytes` | 64 KiB | Entire serialized response, including metadata |
+| `max_entries` | 10,000 | Directory entries examined before filtering |
+| `max_scan_bytes` | 50 MiB | Actual bytes read across files, including ignore files |
+| `timeout_seconds` | 5 | Worker startup and execution |
+
+MiB and KiB mean powers of 1024. Counts and byte budgets must be positive integers; time must be positive and finite. The response budget must fit reserved metadata. Application code may supply an immutable `ToolLimits` with the keyword-only `limits` argument. A future agent wrapper must bind both root and limits in trusted application code; do not expose these controls as model arguments.
+
+The response measurement is `len(json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("utf-8"))`. Escaped Unicode, quotes, and backslashes count. Search/list reserve space for final metadata before admitting a result, so they can stop slightly below the configured ceiling. Individual matching lines and paths are never truncated. A count ceiling conservatively stops immediately, even if that result happens to be the last one. The collected subset is sorted; it is not guaranteed to be the globally first subset.
+
+Direct reads either return complete text or raise `ToolLimitError`, whose `reason` identifies the exhausted budget (`file_limit`, `output_limit`, `entry_limit`, `scan_limit`, `ignore_file_limit`, or `deadline`). Thus a file below 1 MiB can still fail the 64 KiB response ceiling. Existing path, filesystem, and strict UTF-8 exceptions are preserved. Catch `UnicodeDecodeError` before its superclass `ValueError`.
+
+Search skips oversized or invalid-UTF-8 files and reports counts. Invalid-UTF-8 skips also produce one parent-side log warning with the relative filename and no contents. Files are bounded and fully decoded before matching, so a bad byte near the end cannot leak earlier matches. Other filesystem errors still fail the call. Listing does not read ordinary file contents and may list oversized or non-UTF-8 files.
+
+Eligible `.gitignore` files must be read and parsed before traversing their directory. An oversized ignore file stops the operation with `ignore_file_limit`; exhausting the shared byte budget stops with `scan_limit`. The tools never omit applicable ignore rules and continue. Direct reads count unrelated directory entries they examine, too. File contents are read only if their size fits the remaining scan budget.
+
+Each call uses a spawned worker process. The parent receives incremental messages through bounded buffering and supervises the deadline separately from message reception. At expiry it terminates the worker, returns acknowledged search/list results, or raises a read limit error. Startup counts against the deadline; scheduling and cleanup may add a small return latency. These limits bound work and data, not process RSS or hostile operating-system behavior. The stable-checkout assumption still applies.
+
+When calling from a Python script, protect application entry with `if __name__ == "__main__":` for multiprocessing spawn:
+
+```python
+from tools import ToolLimits, search_code
+
+if __name__ == "__main__":
+    result = search_code("return", "/work/shop", limits=ToolLimits())
+    print(result["data"])
+    if not result["complete"]:
+        print(result["stop_reason"], result["skipped"])
+```
+
+Listing retains its case-sensitive whole-relative-path glob. Search remains case-sensitive literal text by default; `regex=True` uses Python regex syntax. Empty or invalid expressions raise `ValueError`. Search returns one record per matching line, with one-based line numbers and line endings removed. Direct reads preserve original line endings. No extension filter or separate binary detector is added.
 
 ## Earlier proposals and the implementation
 
-The first proposal called for **ripgrep**, a command-line program that searches files for matching lines, for example finding `total` in Python files. The revised design chose Python search so the shared file walk controls every read. There is no external search process, command option parsing, batching of filenames, or parsing of command output. The module requires Python 3.12 or newer and pathspec. The project declares pathspec 1.1.1 or newer and locks version 1.1.1. Git is used to construct test checkouts only.
+The first proposal called for **ripgrep**, a command-line program that searches files for matching lines, for example finding `total` in Python files. The revised design chose Python search so the shared file walk controls every read. There is no external search executable, command option parsing, filename batching, or command-output parsing. Python workers provide interruptible execution without changing regex syntax. The module requires Python 3.12 or newer and pathspec. The project declares pathspec 1.1.1 or newer and locks version 1.1.1. Git is used to construct test checkouts only.
 
 The early project notes describe line-range reads, editing, Git operations, test execution, and eventual agent calls. The shipped interface reads whole files. The other operations belong to later project work. V1 uses on-demand reads so a caller can find relevant source without sending the entire checkout to a model or maintaining a separate search index. The final plan also described Git directory discovery more loosely than the code. The extra `HEAD` check is intentional. An explicit root still needs only to be a directory.
 
@@ -82,12 +126,14 @@ uv run --locked python scripts/verify_security_tests.py
 
 On Linux, the original unittest suite passed 39 tests and skipped the Windows junction test. Pytest reports parametrized cases separately. The migrated suite passed 96 cases with the same skip. The verifier detected 22 of 25 changes. Disabling resolved containment alone left traversal and link checks in place. Removing the explicit directory check still produced the expected error later. Linux could not exercise junction rejection. These results identify which checks the suite distinguishes independently. The pipe test runs each tool in a separate process with a five-second timeout so a blocked read fails the test suite promptly.
 
+The bounded-tool suite passes 121 tests on Linux, with the Windows junction test skipped. It covers response and scan budgets, incomplete results, UTF-8 handling, stalled-worker cleanup, and interruption of a pathological regex under an outer timeout.
+
 ## V2 checklist
 
 Only the pre-integration requirements below have an agreed deadline. The other triggers are reasons to reconsider an option. Their adoption remains open.
 
-- [ ] **Bound resource use before agent integration.** Set limits for individual files, total scan work, and returned data. Whole-file reads, expensive expressions, and long result lists can exhaust time or memory. Open questions include the thresholds and how callers learn that results are incomplete.
-- [ ] **Surface skipped-file warnings before agent integration.** Search already emits them. An agent seeing only an empty result could miss the distinction between no matches and unreadable text. The destination for these warnings is open.
+- [x] **Bound resource use before agent integration.** Configurable budgets and supervised workers now bound file reads, traversal, scan bytes, results, response size, and execution time. Structured metadata identifies incomplete results.
+- [x] **Surface skipped-file warnings before agent integration.** Search returns oversized and invalid-UTF-8 counts and marks results incomplete; invalid-UTF-8 log warnings remain available.
 - [ ] **Bind agent calls to the intended checkout when wiring up the Spec Agent.** The Python caller currently controls the root. Decide how trusted application code supplies it before a model can request reads. Revisit remote credentials only when implementing private checkout retrieval.
 - [ ] **Revisit TOCTOU protection when another process can modify a checkout during a call.** The stability assumption would then fail. How to isolate the checkout or keep the checked file open safely on each supported platform is open.
 - [ ] **Exercise junctions on Windows when validating Windows support.** Linux cannot establish their behavior. Revisit independent containment and directory-validation coverage when changing those checks.

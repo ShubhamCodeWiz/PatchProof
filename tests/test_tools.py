@@ -1,4 +1,6 @@
+from dataclasses import replace
 import errno
+import json
 import functools
 import logging
 import os
@@ -8,7 +10,8 @@ import sys
 
 import pytest
 
-from tools import list_files, read_file, search_code
+import tools
+from tools import ToolLimits, ToolLimitError, list_files, read_file, search_code
 
 
 MARKER = "repository-test-marker"
@@ -54,38 +57,38 @@ def symlink(link, target):
 
 def assert_blocked(root, relative):
     # Check the allowed control too, so dropping every result cannot pass.
-    paths = list_files(root)
+    paths = list_files(root)["data"]
     assert "control.txt" in paths
     assert relative not in paths
     with pytest.raises(PermissionError):
         read_file(relative, root)
-    matches = search_code(MARKER, root)
+    matches = search_code(MARKER, root)["data"]
     assert match("control.txt") in matches
     assert relative not in [item["path"] for item in matches]
 
 
 def assert_visible(root, relative):
-    assert relative in list_files(root)
-    assert read_file(relative, root) == MARKER
-    assert match(relative) in search_code(MARKER, root)
+    assert relative in list_files(root)["data"]
+    assert read_file(relative, root)["data"] == MARKER
+    assert match(relative) in search_code(MARKER, root)["data"]
 
 
 def test_list_files_returns_sorted_recursive_paths_with_forward_slashes(root):
     write(root, "a/deep/file.py")
     write(root, "a.txt")
-    assert list_files(root) == ["a.txt", "a/deep/file.py", "control.txt"]
+    assert list_files(root)["data"] == ["a.txt", "a/deep/file.py", "control.txt"]
 
 
 def test_list_glob_matches_nested_files_case_sensitively(root):
     write(root, "top.py")
     write(root, "src/nested/module.py")
     write(root, "src/other.PY")
-    assert list_files(root, pattern="*.py") == ["src/nested/module.py", "top.py"]
+    assert list_files(root, pattern="*.py")["data"] == ["src/nested/module.py", "top.py"]
 
 
 def test_list_files_includes_ordinary_hidden_project_files(root):
     write(root, ".github/workflows/check.yml")
-    assert ".github/workflows/check.yml" in list_files(root)
+    assert ".github/workflows/check.yml" in list_files(root)["data"]
 
 
 def test_nested_anchored_gitignore_applies_only_relative_to_its_directory(root):
@@ -131,7 +134,7 @@ def test_hard_linked_gitignore_cannot_supply_rules_from_outside_the_root(root, t
 
 def test_read_file_preserves_utf8_text_and_final_newline(root):
     write(root, "src/example.txt", "café\n東京\n")
-    assert read_file("src/example.txt", root) == "café\n東京\n"
+    assert read_file("src/example.txt", root)["data"] == "café\n東京\n"
 
 
 def test_read_file_reports_missing_relative_path(root):
@@ -194,9 +197,9 @@ def test_external_hard_link_cannot_expose_file_contents(root, tmp_path):
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Requires FIFO support")
 @pytest.mark.parametrize(("name", "check"), [
-    ("list_files", "assert 'pipe' not in list_files(root)"),
+    ("list_files", "assert 'pipe' not in list_files(root)['data']"),
     ("read_file", "with pytest.raises(PermissionError): read_file('pipe', root)"),
-    ("search_code", "assert search_code(marker, root) == [dict(path='control.txt', line_number=1, text=marker)]"),
+    ("search_code", "assert search_code(marker, root)['data'] == [dict(path='control.txt', line_number=1, text=marker)]"),
 ], ids=["list_files", "read_file", "search_code"])
 def test_each_tool_rejects_a_fifo_without_blocking(root, name, check):
     try:
@@ -270,7 +273,7 @@ def test_git_config_is_unreadable(root):
 def test_gitignore_negation_and_explicit_list_glob_cannot_expose_dotenv(root):
     write(root, ".gitignore", "!.env\n")
     write(root, ".env")
-    assert list_files(root, pattern=".env") == []
+    assert list_files(root, pattern=".env")["data"] == []
     assert_blocked(root, ".env")
 
 
@@ -287,17 +290,17 @@ def test_dotenv_templates_are_visible_unless_ignored_or_under_a_blocked_parent(r
 
 def test_search_is_literal_and_case_sensitive_by_default(root):
     write(root, "literal.txt", "A.B\nAxB\na.b\n")
-    assert search_code("A.B", root) == [match("literal.txt", 1, "A.B")]
+    assert search_code("A.B", root)["data"] == [match("literal.txt", 1, "A.B")]
 
 
 def test_flag_like_query_double_dash_pre_equals_x_is_literal_text(root):
     write(root, "flag.txt", "--pre=x\n")
-    assert search_code("--pre=x", root) == [match("flag.txt", 1, "--pre=x")]
+    assert search_code("--pre=x", root)["data"] == [match("flag.txt", 1, "--pre=x")]
 
 
 def test_search_supports_opt_in_regex(root):
     write(root, "regex.txt", "abc\na12\n")
-    assert search_code(r"^a\d+$", root, regex=True) == [match("regex.txt", 2, "a12")]
+    assert search_code(r"^a\d+$", root, regex=True)["data"] == [match("regex.txt", 2, "a12")]
 
 
 def test_invalid_regex_is_rejected_even_with_no_eligible_files(root):
@@ -316,14 +319,14 @@ def test_empty_query_is_rejected_in_literal_and_regex_modes_in_empty_checkout(ro
 def test_search_returns_one_record_per_matching_line_sorted_by_path_and_line_number(root):
     write(root, "z.txt", "hit")
     write(root, "src/a b.txt").write_bytes(b"skip\r\nhit hit\r\nhit again\n")
-    assert search_code("hit", root) == [
+    assert search_code("hit", root)["data"] == [
         match("src/a b.txt", 2, "hit hit"), match("src/a b.txt", 3, "hit again"),
         match("z.txt", 1, "hit"),
     ]
 
 
 def test_search_returns_empty_list_when_no_lines_match(root):
-    assert search_code("absent phrase", root) == []
+    assert search_code("absent phrase", root)["data"] == []
 
 
 def test_search_warns_once_per_undecodable_file_discards_early_hits_and_keeps_valid_hits(root, caplog):
@@ -334,7 +337,7 @@ def test_search_warns_once_per_undecodable_file_discards_early_hits_and_keeps_va
             f"{MARKER} {private_text}\n".encode() + b"padding\n" * 16384 + b"\xff"
         )
     with caplog.at_level(logging.WARNING):
-        result = search_code(MARKER, root)
+        result = search_code(MARKER, root)["data"]
     assert result == [match("control.txt")]
     assert len(caplog.records) == len(paths)
     messages = [record.getMessage().replace(os.sep, "/") for record in caplog.records]
@@ -347,9 +350,9 @@ def test_search_warns_once_per_undecodable_file_discards_early_hits_and_keeps_va
 
 
 def assert_control_only(**kwargs):
-    assert list_files(**kwargs) == ["control.txt"]
-    assert read_file("control.txt", **kwargs) == MARKER
-    assert search_code(MARKER, **kwargs) == [match("control.txt")]
+    assert list_files(**kwargs)["data"] == ["control.txt"]
+    assert read_file("control.txt", **kwargs)["data"] == MARKER
+    assert search_code(MARKER, **kwargs)["data"] == [match("control.txt")]
 
 
 def test_default_root_is_discovered_from_nested_working_directory(root, monkeypatch):
@@ -416,3 +419,204 @@ def test_root_with_a_symlinked_ancestor_is_accepted(root, tmp_path_factory):
     alias = tmp_path_factory.mktemp("aliases") / "var-alias"
     symlink(alias, root.parent)
     assert_control_only(repo_root=alias / root.name)
+
+
+# Budget tests exercise the public envelope directly (older tests above inspect data).
+
+
+def limits(**kwargs):
+    return replace(ToolLimits(), **kwargs)
+
+
+def serialized_size(result):
+    return len(json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode())
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"max_file_bytes": 0}, {"max_entries": -1}, {"max_matches": True},
+    {"max_paths": 1.5}, {"timeout_seconds": float("inf")},
+    {"timeout_seconds": float("nan")}, {"max_output_bytes": 1},
+])
+def test_invalid_limits_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        limits(**kwargs)
+
+
+def test_complete_envelope_and_exact_file_boundary(tmp_path):
+    write(tmp_path, "file", "é")
+    result = tools.read_file("file", tmp_path, limits=limits(max_file_bytes=2))
+    assert result == {"data": "é", "complete": True, "stop_reason": None,
+                      "skipped": {"oversized": 0, "invalid_utf8": 0}}
+    with pytest.raises(ToolLimitError, match="file_limit"):
+        tools.read_file("file", tmp_path, limits=limits(max_file_bytes=1))
+
+
+def test_direct_read_response_budget_includes_unicode_escaping_and_metadata(tmp_path):
+    write(tmp_path, "file", 'é"\\\n' * 50)
+    result = tools.read_file("file", tmp_path)
+    size = serialized_size(result)
+    assert tools.read_file("file", tmp_path, limits=limits(max_output_bytes=size)) == result
+    with pytest.raises(ToolLimitError, match="output_limit"):
+        tools.read_file("file", tmp_path, limits=limits(max_output_bytes=size - 1))
+
+
+@pytest.mark.parametrize("operation", ["list", "search"])
+def test_result_counts_stop_with_sorted_partial_results(tmp_path, operation):
+    for name in ("z", "a", "b"):
+        write(tmp_path, name, "hit\nhit\n")
+    if operation == "list":
+        result = tools.list_files(tmp_path, limits=limits(max_paths=2))
+        assert result["data"] == sorted(result["data"])
+    else:
+        result = tools.search_code("hit", tmp_path, limits=limits(max_matches=2))
+        assert result["data"] == sorted(result["data"], key=lambda x: (x["path"], x["line_number"]))
+    assert len(result["data"]) == 2
+    assert result["complete"] is False
+    assert result["stop_reason"] == "result_limit"
+
+
+def test_search_skips_oversized_and_invalid_files_and_keeps_valid_results(tmp_path):
+    write(tmp_path, "large", "hit" * 100)
+    write(tmp_path, "bad").write_bytes(b"hit\n\xff")
+    write(tmp_path, "good", "hit")
+    result = tools.search_code("hit", tmp_path, limits=limits(max_file_bytes=20))
+    assert result["data"] == [match("good", 1, "hit")]
+    assert result["skipped"] == {"oversized": 1, "invalid_utf8": 1}
+    assert result["complete"] is False
+    assert result["stop_reason"] is None
+
+
+def test_long_matching_line_cannot_overflow_response(tmp_path):
+    write(tmp_path, "large", "é" * 1000)
+    result = tools.search_code("é", tmp_path, limits=limits(max_output_bytes=256))
+    assert result["data"] == []
+    assert result["stop_reason"] == "output_limit"
+    assert serialized_size(result) <= 256
+
+
+def test_listing_output_budget_includes_paths_and_metadata(tmp_path):
+    for n in range(10):
+        write(tmp_path, str(n) + "é" * 40)
+    result = tools.list_files(tmp_path, limits=limits(max_output_bytes=512))
+    assert result["data"]
+    assert result["stop_reason"] == "output_limit"
+    assert serialized_size(result) <= 512
+
+
+@pytest.mark.parametrize("operation", ["list", "search", "read"])
+def test_entry_budget_counts_filtered_and_unrelated_entries(tmp_path, operation):
+    for n in range(100):
+        write(tmp_path, f"file{n}", "no match")
+    cap = limits(max_entries=3)
+    if operation == "read":
+        with pytest.raises(ToolLimitError, match="entry_limit"):
+            tools.read_file("missing", tmp_path, limits=cap)
+    elif operation == "list":
+        result = tools.list_files(tmp_path, pattern="*.py", limits=cap)
+        assert result["stop_reason"] == "entry_limit"
+    else:
+        result = tools.search_code("absent", tmp_path, limits=cap)
+        assert result["stop_reason"] == "entry_limit"
+        assert result["data"] == []
+
+
+def test_scan_budget_and_exact_boundary(tmp_path):
+    write(tmp_path, "file", "abcd")
+    assert tools.search_code("absent", tmp_path, limits=limits(max_scan_bytes=4))["complete"]
+    result = tools.search_code("absent", tmp_path, limits=limits(max_scan_bytes=3))
+    assert result["stop_reason"] == "scan_limit"
+    with pytest.raises(ToolLimitError, match="scan_limit"):
+        tools.read_file("file", tmp_path, limits=limits(max_scan_bytes=3))
+
+
+@pytest.mark.parametrize("cap,reason", [
+    (limits(max_file_bytes=2), "ignore_file_limit"),
+    (limits(max_scan_bytes=2), "scan_limit"),
+])
+def test_unprocessable_ignore_rules_stop_without_exposing_hidden_file(tmp_path, cap, reason):
+    write(tmp_path, ".gitignore", "private\n")
+    write(tmp_path, "private", "secret")
+    for result in (tools.list_files(tmp_path, limits=cap),
+                   tools.search_code("secret", tmp_path, limits=cap)):
+        assert result["data"] == []
+        assert result["stop_reason"] == reason
+        assert not result["complete"]
+    with pytest.raises(ToolLimitError, match=reason):
+        tools.read_file("private", tmp_path, limits=cap)
+
+
+def test_ignore_bytes_are_charged_before_direct_read(tmp_path):
+    write(tmp_path, ".gitignore", "#\n")
+    write(tmp_path, "file", "abcd")
+    assert tools.read_file("file", tmp_path, limits=limits(max_scan_bytes=6))["complete"]
+    with pytest.raises(ToolLimitError, match="scan_limit"):
+        tools.read_file("file", tmp_path, limits=limits(max_scan_bytes=5))
+
+
+def _broken_worker(connection, operation, args, cap):
+    connection.close()
+
+
+@pytest.mark.parametrize("operation", ["search", "read"])
+def test_deadline_preserves_received_results_and_cleans_up(tmp_path, operation):
+    # The outer timeout makes a supervision regression fail rather than hang pytest.
+    script = tmp_path / "stall_check.py"
+    script.write_text(f"""
+import multiprocessing
+import sys
+import threading
+import time
+sys.path.insert(0, {str(PROJECT_ROOT)!r})
+import tools
+
+
+def stall(connection, operation, args, limits):
+    if operation == "search":
+        connection.send(("item", {{"path": "acknowledged", "line_number": 1, "text": "hit"}}))
+    time.sleep(60)
+
+
+if __name__ == "__main__":
+    tools._worker = stall
+    before = set(threading.enumerate())
+    cap = tools.ToolLimits(timeout_seconds=1)
+    start = time.monotonic()
+    if sys.argv[1] == "search":
+        result = tools.search_code("hit", sys.argv[2], limits=cap)
+        assert result["data"] == [{{"path": "acknowledged", "line_number": 1, "text": "hit"}}]
+        assert result["stop_reason"] == "deadline"
+        assert not result["complete"]
+    else:
+        try:
+            tools.read_file("file", sys.argv[2], limits=cap)
+        except tools.ToolLimitError as exc:
+            assert exc.reason == "deadline"
+        else:
+            raise AssertionError("Expected deadline error")
+    assert time.monotonic() - start < 3
+    assert not multiprocessing.active_children()
+    assert set(threading.enumerate()) == before
+""", encoding="utf-8")
+    result = subprocess.run([sys.executable, str(script), operation, str(tmp_path)],
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+
+
+def test_unexpected_worker_exit_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "_worker", _broken_worker)
+    with pytest.raises(RuntimeError, match="without a result"):
+        tools.list_files(tmp_path)
+
+
+def test_pathological_regex_is_interrupted_under_outer_timeout(tmp_path):
+    write(tmp_path, "file", "a" * 100 + "!")
+    script = (
+        "import sys\n"
+        "from tools import search_code, ToolLimits\n"
+        "result = search_code('(a+)+$', sys.argv[1], regex=True, "
+        "limits=ToolLimits(timeout_seconds=0.5))\n"
+        "assert result['stop_reason'] == 'deadline', result\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+                            cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr

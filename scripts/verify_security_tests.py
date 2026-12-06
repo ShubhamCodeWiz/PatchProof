@@ -41,10 +41,10 @@ MUTATIONS = [
     ("regex validation", 'raise ValueError(f"Invalid regex: {exc}") from exc', "expression = None"),
     ("literal matching", "re.compile(query) if regex else None", "re.compile(query)"),
     ("flag-like literal handling", "if not query:", 'if not query or query.startswith("--"):'),
-    ("strict direct-read decoding", '.decode("utf-8")', '.decode("utf-8", errors="replace")'),
+    ("strict direct-read decoding", 'budget.read(entry).decode("utf-8")', 'budget.read(entry).decode("utf-8", errors="replace")'),
     ("per-file decode warning", '_LOG.warning("Skipping file with invalid UTF-8: %s", relative)', "pass"),
-    ("discard partial matches", "            continue\n        matches.extend(file_matches)",
-     "            pass\n        matches.extend(file_matches)"),
+    ("discard partial matches", 'content = raw.decode("utf-8")',
+     'content = raw.decode("utf-8", errors="ignore")'),
 ]
 
 
