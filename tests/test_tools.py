@@ -451,6 +451,27 @@ def test_complete_envelope_and_exact_file_boundary(tmp_path):
         tools.read_file("file", tmp_path, limits=limits(max_file_bytes=1))
 
 
+def test_read_range_uses_search_line_boundaries_and_preserves_endings(tmp_path):
+    (tmp_path / "file").write_bytes(b"one\r\ntwo\rthree\nfour")
+    assert read_file("file", tmp_path, start_line=1, end_line=1)["data"] == "one\r\n"
+    assert read_file("file", tmp_path, start_line=2, end_line=9)["data"] == "two\rthree\nfour"
+    assert read_file("file", tmp_path, start_line=5, end_line=9)["data"] == ""
+
+
+@pytest.mark.parametrize("start,end", [(None, 2), (1, None), (0, 1), (2, 1)])
+def test_invalid_read_range(tmp_path, start, end):
+    with pytest.raises(ValueError, match="line numbers"):
+        read_file("file", tmp_path, start_line=start, end_line=end)
+
+
+def test_read_range_fits_even_when_full_result_exceeds_budget(tmp_path):
+    write(tmp_path, "file", "a" * 4096 + "\nend")
+    cap = limits(max_output_bytes=4096)
+    with pytest.raises(ToolLimitError, match="output_limit"):
+        read_file("file", tmp_path, limits=cap)
+    assert read_file("file", tmp_path, start_line=2, end_line=2, limits=cap)["data"] == "end"
+
+
 def test_direct_read_response_budget_includes_unicode_escaping_and_metadata(tmp_path):
     write(tmp_path, "file", 'é"\\\n' * 50)
     result = tools.read_file("file", tmp_path)

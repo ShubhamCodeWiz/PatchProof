@@ -256,7 +256,7 @@ def _execute(operation, args, limits, send):
     elif operation == "list":
         repo_root, pattern = args
     else:
-        path, repo_root = args
+        path, repo_root, start_line, end_line = args
     root = _root(repo_root)
     if operation == "read":
         # The file path is relative to repo_root. For example, the caller can pass
@@ -271,6 +271,16 @@ def _execute(operation, args, limits, send):
         if entry is None:
             raise FileNotFoundError(relative)
         text = budget.read(entry).decode("utf-8")
+        if start_line is not None:
+            # Match search_code's CR/LF line boundaries, preserving original endings.
+            with io.StringIO(text, newline="") as lines:
+                selected = []
+                for number, line in enumerate(lines, 1):
+                    if number >= start_line:
+                        selected.append(line)
+                    if number == end_line:
+                        break
+                text = "".join(selected)
         if _json_size(_result(text)) > limits.max_output_bytes:
             raise ToolLimitError("output_limit")
         send(("text", text))
@@ -429,9 +439,13 @@ def list_files(repo_root: Root = None, *, pattern: str | None = None,
 
 
 def read_file(path: str | Path, repo_root: Root = None, *,
+              start_line: int | None = None, end_line: int | None = None,
               limits: ToolLimits = DEFAULT_LIMITS) -> dict:
-    """Return complete UTF-8 text and metadata, or raise ToolLimitError."""
-    return _run("read", (path, repo_root), limits)
+    """Return UTF-8 text for the whole file or an inclusive, one-based line range."""
+    if start_line is not None or end_line is not None:
+        if type(start_line) is not int or type(end_line) is not int or not 1 <= start_line <= end_line:
+            raise ValueError("Supply both line numbers with 1 <= start_line <= end_line")
+    return _run("read", (path, repo_root, start_line, end_line), limits)
 
 
 def search_code(query: str, repo_root: Root = None, *, regex: bool = False,
