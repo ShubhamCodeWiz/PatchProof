@@ -7,6 +7,7 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.usage import UsageLimits
 
 import tools
+from structured_output import SpecPlan
 
 
 load_dotenv()
@@ -49,6 +50,7 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
 agent = Agent(
     "groq:openai/gpt-oss-120b",
     tools=[read_file, search_repository, list_files],
+    output_type=SpecPlan,
     instructions=Path(__file__).with_name("spec_agent_instructions.md").read_text(encoding="utf-8"),
 )
 logfire.instrument_pydantic_ai(agent, include_content=True)
@@ -63,7 +65,7 @@ def main():
         raise SystemExit(f"Plan incomplete. Model request limit reached. {exc}") from None
 
     print(f"\nQ: {issue}\n")
-    print("A:", result.output)
+    print("A:", result.output.model_dump_json(indent=2))
     print(f"\nUsage: {result.usage}")
 
 
