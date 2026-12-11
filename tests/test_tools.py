@@ -56,7 +56,6 @@ def symlink(link, target):
 
 
 def assert_blocked(root, relative):
-    # Check the allowed control too, so dropping every result cannot pass.
     paths = list_files(root)["data"]
     assert "control.txt" in paths
     assert relative not in paths
@@ -144,7 +143,6 @@ def test_read_file_reports_missing_relative_path(root):
 
 def test_read_file_raises_exactly_unicode_decode_error_for_invalid_utf8(root):
     write(root, "bad.txt").write_bytes(b"\xff")
-    # Catch UnicodeDecodeError before ValueError when handling these separately.
     with pytest.raises(UnicodeDecodeError) as caught:
         read_file("bad.txt", root)
     assert type(caught.value) is UnicodeDecodeError
@@ -208,7 +206,6 @@ def test_each_tool_rejects_a_fifo_without_blocking(root, name, check):
         if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EPERM):
             pytest.skip(f"Cannot create test FIFO: {exc}")
         raise
-    # Isolate even listing: a content probe could block on open.
     setup = (
         "import sys, pytest\n"
         "from tools import list_files, read_file, search_code\n"
@@ -421,7 +418,6 @@ def test_root_with_a_symlinked_ancestor_is_accepted(root, tmp_path_factory):
     assert_control_only(repo_root=alias / root.name)
 
 
-# Budget tests exercise the public envelope directly (older tests above inspect data).
 
 
 def limits(**kwargs):
@@ -580,7 +576,6 @@ def _broken_worker(connection, operation, args, cap):
 
 @pytest.mark.parametrize("operation", ["search", "read"])
 def test_deadline_preserves_received_results_and_cleans_up(tmp_path, operation):
-    # The outer timeout makes a supervision regression fail rather than hang pytest.
     script = tmp_path / "stall_check.py"
     script.write_text(f"""
 import multiprocessing

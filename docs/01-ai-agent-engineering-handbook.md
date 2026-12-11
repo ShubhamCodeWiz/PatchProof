@@ -12,7 +12,7 @@ PatchProof mein ye ideas kaise apply honge, uske liye [architecture aur ADRs](02
 
 ### AI spec mein kya hona chahiye?
 
-AI spec code likhne se pehle banaya gaya chhota Markdown document hai. Ye expected behavior aur implementation ki boundaries clear karta hai.
+AI spec code likhne se pehle banaya gaya chhota implementation plan hai. Ye expected behavior aur implementation ki boundaries clear karta hai.
 
 1. **What and why.** Kya banana hai aur kyun, taaki agent chhote implementation decisions sahi context mein le.
 2. **Constraints aur out-of-scope.** Jaise “koi nayi dependency mat install karo,” “database schema mat chhuo,” aur “password reset out of scope hai.”

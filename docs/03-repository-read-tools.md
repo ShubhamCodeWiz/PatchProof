@@ -1,6 +1,6 @@
 # Reading a local repository with PatchProof
 
-PatchProof’s Spec Agent is the part of the project that turns a requested change into an engineering specification. It needs to find relevant files before it can explain a change. A **checkout** is a local directory containing the project’s files, such as `/work/shop`. The **root** is the directory chosen as the boundary for one call. A trusted Python caller chooses that directory and calls three standalone functions in `tools.py`. Each call runs in a short-lived Python worker process with configurable resource budgets. The agent has no connection to them yet.
+PatchProof’s Spec Agent is the part of the project that turns a requested change into an engineering specification. It needs to find relevant files before it can explain a change. A **checkout** is a local directory containing the project’s files, such as `/work/shop`. The **root** is the directory chosen as the boundary for one call. A trusted Python caller chooses that directory and calls three standalone functions in `tools.py`. Each call runs in a short-lived Python worker process with configurable resource budgets. The Spec Agent exposes these functions as `list_files`, `read_file`, and `search_repository`. The last one calls `search_code`.
 
 Suppose `src/cart.py` has the line `    return total` on line 12. A caller can narrow its search in three steps:
 
@@ -62,7 +62,7 @@ Every successful call returns a JSON-compatible dictionary:
 
 ```python
 {
-    "data": [],  # list: paths; search: matching-line records; read: complete text
+    "data": [],  # list: paths; search: matching-line records; read: requested text
     "complete": True,
     "stop_reason": None,
     "skipped": {"oversized": 0, "invalid_utf8": 0},
@@ -81,11 +81,11 @@ Search and listing can return partial results. Always inspect `complete`: an emp
 | `max_scan_bytes` | 50 MiB | Actual bytes read across files, including ignore files |
 | `timeout_seconds` | 5 | Worker startup and execution |
 
-MiB and KiB mean powers of 1024. Counts and byte budgets must be positive integers; time must be positive and finite. The response budget must fit reserved metadata. Application code may supply an immutable `ToolLimits` with the keyword-only `limits` argument. A future agent wrapper must bind both root and limits in trusted application code; do not expose these controls as model arguments.
+MiB and KiB mean powers of 1024. Counts and byte budgets must be positive integers; time must be positive and finite. The response budget must fit reserved metadata. Application code may supply an immutable `ToolLimits` with the keyword-only `limits` argument. The Spec Agent binds the checkout and budgets in Python. Its overrides allow up to 5 matches, 20 paths and 4 KiB per response.
 
 The response measurement is `len(json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("utf-8"))`. Escaped Unicode, quotes, and backslashes count. Search/list reserve space for final metadata before admitting a result, so they can stop slightly below the configured ceiling. Individual matching lines and paths are never truncated. A count ceiling conservatively stops immediately, even if that result happens to be the last one. The collected subset is sorted; it is not guaranteed to be the globally first subset.
 
-Direct reads either return complete text or raise `ToolLimitError`, whose `reason` identifies the exhausted budget (`file_limit`, `output_limit`, `entry_limit`, `scan_limit`, `ignore_file_limit`, or `deadline`). Thus a file below 1 MiB can still fail the 64 KiB response ceiling. Existing path, filesystem, and strict UTF-8 exceptions are preserved. Catch `UnicodeDecodeError` before its superclass `ValueError`.
+Direct reads return the whole file by default. Supply both `start_line` and `end_line` for a one-based, inclusive range. The worker reads and decodes the file before selecting lines, so a range reduces the response size while the full file counts toward the read budgets. Exhausting a budget raises `ToolLimitError`, whose `reason` identifies the limit (`file_limit`, `output_limit`, `entry_limit`, `scan_limit`, `ignore_file_limit`, or `deadline`). Thus a file below 1 MiB can still fail the 64 KiB response ceiling. Existing path, filesystem, and strict UTF-8 exceptions are preserved. The agent wrapper converts common read failures into a dictionary with an `error` message.
 
 Search skips oversized or invalid-UTF-8 files and reports counts. Invalid-UTF-8 skips also produce one parent-side log warning with the relative filename and no contents. Files are bounded and fully decoded before matching, so a bad byte near the end cannot leak earlier matches. Other filesystem errors still fail the call. Listing does not read ordinary file contents and may list oversized or non-UTF-8 files.
 
@@ -107,37 +107,22 @@ if __name__ == "__main__":
 
 Listing retains its case-sensitive whole-relative-path glob. Search remains case-sensitive literal text by default; `regex=True` uses Python regex syntax. Empty or invalid expressions raise `ValueError`. Search returns one record per matching line, with one-based line numbers and line endings removed. Direct reads preserve original line endings. No extension filter or separate binary detector is added.
 
-## Earlier proposals and the implementation
-
-The first proposal called for **ripgrep**, a command-line program that searches files for matching lines, for example finding `total` in Python files. The revised design chose Python search so the shared file walk controls every read. There is no external search executable, command option parsing, filename batching, or command-output parsing. Python workers provide interruptible execution without changing regex syntax. The module requires Python 3.12 or newer and pathspec. The project declares pathspec 1.1.1 or newer and locks version 1.1.1. Git is used to construct test checkouts only.
-
-The early project notes describe line-range reads, editing, Git operations, test execution, and eventual agent calls. The shipped interface reads whole files. The other operations belong to later project work. V1 uses on-demand reads so a caller can find relevant source without sending the entire checkout to a model or maintaining a separate search index. The final plan also described Git directory discovery more loosely than the code. The extra `HEAD` check is intentional. An explicit root still needs only to be a directory.
-
-A **least-privilege token** is a credential granting only the access a task needs, such as permission to read one private repository when fetching its checkout. Local reads use the permissions of the running process. There is no token argument. A future fetcher’s token could limit access to a remote service. It would provide no restriction on what the local process could read.
-
 ## How to verify this version
 
-From the project directory, use `uv`, the project’s Python package manager. The first command runs the tests against temporary local clones. The second runs the same tests against temporary copies with one deliberate change at a time. This is called mutation testing: a failing test shows that it noticed that particular change.
+From the project directory, use `uv`, the project’s Python package manager. The first command runs the tests against temporary local clones. The second runs the repository-tool tests against temporary copies with one deliberate change at a time. This is called mutation testing: a failing test shows that it noticed that particular change.
 
 ```sh
 uv run --locked pytest -v
 uv run --locked python scripts/verify_security_tests.py
 ```
 
-On Linux, the original unittest suite passed 39 tests and skipped the Windows junction test. Pytest reports parametrized cases separately. The migrated suite passed 96 cases with the same skip. The verifier detected 22 of 25 changes. Disabling resolved containment alone left traversal and link checks in place. Removing the explicit directory check still produced the expected error later. Linux could not exercise junction rejection. These results identify which checks the suite distinguishes independently. The pipe test runs each tool in a separate process with a five-second timeout so a blocked read fails the test suite promptly.
+The tests cover line ranges, response and scan budgets, partial results, UTF-8 handling and worker cleanup. The junction test runs on Windows.
 
-The bounded-tool suite passes 121 tests on Linux, with the Windows junction test skipped. It covers response and scan budgets, incomplete results, UTF-8 handling, stalled-worker cleanup, and interruption of a pathological regex under an outer timeout.
+## Open design questions
 
-## V2 checklist
-
-Only the pre-integration requirements below have an agreed deadline. The other triggers are reasons to reconsider an option. Their adoption remains open.
-
-- [x] **Bound resource use before agent integration.** Configurable budgets and supervised workers now bound file reads, traversal, scan bytes, results, response size, and execution time. Structured metadata identifies incomplete results.
-- [x] **Surface skipped-file warnings before agent integration.** Search returns oversized and invalid-UTF-8 counts and marks results incomplete; invalid-UTF-8 log warnings remain available.
-- [ ] **Bind agent calls to the intended checkout when wiring up the Spec Agent.** The Python caller currently controls the root. Decide how trusted application code supplies it before a model can request reads. Revisit remote credentials only when implementing private checkout retrieval.
 - [ ] **Revisit TOCTOU protection when another process can modify a checkout during a call.** The stability assumption would then fail. How to isolate the checkout or keep the checked file open safely on each supported platform is open.
 - [ ] **Exercise junctions on Windows when validating Windows support.** Linux cannot establish their behavior. Revisit independent containment and directory-validation coverage when changing those checks.
-- [ ] **Consider line ranges and file-type filters when whole-file results or broad searches cost too much.** Consider an `ignore_case` option when callers need matches across spelling variants. Preserve the existing defaults for current callers.
+- [ ] **Consider file-type filters when broad searches cost too much.** Consider an `ignore_case` option when callers need matches across spelling variants. Preserve the existing defaults for current callers.
 - [ ] **Revisit content scanning when filename-based filtering is insufficient for the intended repositories.** Ordinary files and templates can contain real credentials. Detection rules and the treatment of false alarms are open.
 - [ ] **Reconsider ripgrep if measured search time becomes a problem.** Keep the Python interface and the explicit eligible file list. A future command must use `-e` to identify the query as a pattern and `--no-config` to ignore user configuration. Confirm that matching, decoding, and warnings retain the promised behavior before switching.
 - [ ] **Revisit an index only if on-demand lookup fails the search workload.** An index stores a separate searchable representation of the files. It adds storage and must stay current as files and access rules change. The project has set no threshold for adopting one.

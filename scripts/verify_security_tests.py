@@ -14,8 +14,6 @@ import xml.etree.ElementTree as ET
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-# Each replacement changes one decision. Never combine mutations: independent
-# guards can preserve the same observable behavior, which is worth reporting.
 MUTATIONS = [
     ("filename exclusions", "if name in _TEMPLATES:", "if True:"),
     ("case folding", "fnmatchcase(name.casefold(), pattern)", "fnmatchcase(name, pattern)"),
